@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: Jukahama Suite - Misc
+## IconTexture: Interface\Icons\INV_Misc_Gear_01
+## Notes: Minimap extras: a bag button that opens every bag, and a drawer for addon minimap buttons.
+## Version: 0.1.0
+## Dependencies: Jukahama_Suite_Core
+## Group: Jukahama_Suite_Core
+
+Misc.lua
+RimButton.lua
+BagButton.lua
+AddonDrawer.lua
+Options.lua
