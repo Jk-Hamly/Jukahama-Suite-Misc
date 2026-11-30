@@ -36,7 +36,7 @@ ns.module = Module
 
 -- Registers the options page; nothing is built before login.
 function Module:OnInitialize()
-  -- Always on, with no switch (CLAUDE.md section 7 exception): each feature has its own.
+  -- Always on, with no switch (CLAUDE.md section 7): each feature has its own.
   self.db.enabled = true
   self:RegisterOptionsPage()
 end
