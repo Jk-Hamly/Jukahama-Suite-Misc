@@ -46,7 +46,11 @@ local isLayoutQueued, isScanQueued = false, false
 -- The drawer's buttons for Blizzard's addon compartment entries: by entry, and each one's name
 -- (the drawer's order and Keep out list use it) -> the entry's text; and the name prefix.
 local entryButtons, entryTexts = {}, {}
+-- Entry buttons hidden as their addon's minimap button is in the drawer already: button -> true.
+local duplicates = {}
 local ENTRY_PREFIX = "Jukahama_DrawerEntry_"
+-- How long a name must be to match a longer one it is found inside (see IsSameName).
+local SAME_NAME_MIN_LENGTH = 5
 -- True while this drawer has Blizzard's compartment hidden.
 local isCompartmentHidden = false
 
@@ -107,7 +111,26 @@ local function GetCursorInPanel()
   return x / scale - panel:GetLeft(), panel:GetTop() - y / scale
 end
 
--- Keeps a dragged button under the cursor.
+-- The line showing where a dragged button will land, made with the drawer.
+local dropLine
+
+-- Returns the gap under the cursor a dragged button would drop into, read left to right along
+-- the drawer's rows: its place in the drawn order (1 is first), and the line's spot (the gap's
+-- top, from the drawer's top left).
+local function GetDropGap()
+  local metrics = Jukahama.Style.Minimap
+  local cell, padding, columns = metrics.DRAWER_CELL_SIZE, metrics.DRAWER_PADDING,
+    metrics.DRAWER_COLUMNS
+  local x, y = GetCursorInPanel()
+  local count = #shownButtons
+  local rows = math.max(1, math.ceil(count / columns))
+  local row = math.min(math.max(math.floor((y - padding) / cell), 0), rows - 1)
+  local inRow = math.max(math.min(columns, count - row * columns), 0)
+  local gap = math.min(math.max(math.floor((x - padding) / cell + 0.5), 0), inRow)
+  return row * columns + gap + 1, padding + gap * cell, -(padding + row * cell)
+end
+
+-- Keeps a dragged button under the cursor, and the line at the gap it would drop into.
 local function FollowCursor(button)
   local x, y = GetCursorPosition()
   local scale = button:GetEffectiveScale()
@@ -115,6 +138,10 @@ local function FollowCursor(button)
   button:ClearAllPoints()
   button:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / scale, y / scale)
   isPlacing = false
+  local _, lineX, lineY = GetDropGap()
+  dropLine:ClearAllPoints()
+  dropLine:SetPoint("TOP", panel, "TOPLEFT", lineX, lineY)
+  dropLine:Show()
 end
 
 -- A drag in the drawer must not move the button round the minimap or save a new spot there:
@@ -149,7 +176,7 @@ local function SaveOrder()
   end
 end
 
--- Drops a dragged button into the cell under the cursor, the others moving along to make room,
+-- Drops a dragged button into the gap the line showed, the others moving along to make room,
 -- and keeps the new order.
 local Layout
 local function OnTakenDragStop(button)
@@ -158,20 +185,19 @@ local function OnTakenDragStop(button)
   end
   draggedButton = nil
   button:SetScript("OnUpdate", nil)
-  local metrics = Jukahama.Style.Minimap
-  local cell, padding, columns = metrics.DRAWER_CELL_SIZE, metrics.DRAWER_PADDING,
-    metrics.DRAWER_COLUMNS
-  local x, y = GetCursorInPanel()
-  local column = math.min(math.max(math.floor((x - padding) / cell), 0), columns - 1)
-  local row = math.max(math.floor((y - padding) / cell), 0)
-  local target = math.min(row * columns + column + 1, #shownButtons)
+  dropLine:Hide()
+  local target = GetDropGap()
   for index, shown in ipairs(shownButtons) do
     if shown == button then
       table.remove(shownButtons, index)
+      -- The gaps after it move back one as it leaves its place.
+      if index < target then
+        target = target - 1
+      end
       break
     end
   end
-  table.insert(shownButtons, target, button)
+  table.insert(shownButtons, math.min(target, #shownButtons + 1), button)
   SaveOrder()
   C_Sound.PlaySound(Jukahama.Style.ClickSounds.ON)
   Layout()
@@ -182,15 +208,16 @@ local function UpdateCount(count)
   launcher.countText:SetText(count)
 end
 
--- Sorts the taken buttons in the saved order; buttons not in it yet follow, as they were taken.
+-- Sorts the taken buttons in the saved order; buttons not in it yet follow, by name (A to Z, so
+-- left to right along the rows).
 local function SortTaken()
   local rank = {}
   for index, name in ipairs(ns.module.db.addonDrawer.order) do
     rank[name] = index
   end
-  local takenAt = {}
-  for index, button in ipairs(takenButtons) do
-    takenAt[button] = index
+  local names = {}
+  for _, button in ipairs(takenButtons) do
+    names[button] = AddonDrawer:GetDisplayName(button:GetName()):lower()
   end
   table.sort(takenButtons, function(a, b)
     local rankA, rankB = rank[a:GetName()], rank[b:GetName()]
@@ -199,7 +226,10 @@ local function SortTaken()
     elseif rankA or rankB then
       return rankA ~= nil
     end
-    return takenAt[a] < takenAt[b]
+    if names[a] ~= names[b] then
+      return names[a] < names[b]
+    end
+    return a:GetName() < b:GetName()
   end)
 end
 
@@ -360,14 +390,64 @@ local function GetEntryText(entry)
     :gsub("|r", "")
 end
 
--- True when the drawer already holds a minimap button for the same addon as a compartment entry
--- (the shared library adds its buttons to the compartment under the same name).
-local function HasMinimapButtonFor(text)
-  local lowered = text:lower()
+-- Returns a name for matching: lower case letters and digits only.
+local function Squash(text)
+  return (text:lower():gsub("[^%w]", ""))
+end
+
+-- True when two squashed names are one addon's: the same, or one holding the other (an addon's
+-- minimap button and its compartment entry are often named a little apart: GearQuest and
+-- GearQuestForever). Short names must match whole, as they are found inside others by chance.
+local function IsSameName(a, b)
+  if a == b then
+    return true
+  end
+  local shorter, longer = a, b
+  if #a > #b then
+    shorter, longer = b, a
+  end
+  return #shorter >= SAME_NAME_MIN_LENGTH and longer:find(shorter, 1, true) ~= nil
+end
+
+-- Returns a minimap button's icon file, or nil: the shared library's icon, else the button's
+-- first artwork texture.
+local function GetButtonIconFile(button)
+  local icon = button.icon
+  if not (icon and icon.GetTextureFileID) then
+    icon = nil
+    for _, region in ipairs({ button:GetRegions() }) do
+      if region:IsObjectType("Texture") and region:GetDrawLayer() == "ARTWORK" then
+        icon = region
+        break
+      end
+    end
+  end
+  return icon and icon:GetTextureFileID()
+end
+
+-- A texture never shown, which turns a compartment entry's icon path into its file to compare.
+local iconProbe
+
+-- Returns a compartment entry's icon file, or nil (none, or an atlas).
+local function GetEntryIconFile(entry)
+  local icon = entry.icon
+  if not icon or (type(icon) == "string" and C_Texture.GetAtlasInfo(icon)) then
+    return nil
+  end
+  iconProbe = iconProbe or panel:CreateTexture()
+  iconProbe:SetTexture(icon)
+  return iconProbe:GetTextureFileID()
+end
+
+-- True when the drawer already holds another addon's minimap button for the same addon as a
+-- compartment entry: one by the same name (see IsSameName), or one showing the same icon.
+local function HasMinimapButtonFor(entry, text)
+  local squashed = Squash(text)
+  local iconFile = GetEntryIconFile(entry)
   for _, button in ipairs(takenButtons) do
     if not entryTexts[button:GetName()] then
-      local name = button:GetName():gsub(LIBRARY_PREFIX, "")
-      if name:lower() == lowered then
+      if IsSameName(Squash(button:GetName():gsub(LIBRARY_PREFIX, "")), squashed)
+          or (iconFile and GetButtonIconFile(button) == iconFile) then
         return true
       end
     end
@@ -447,8 +527,8 @@ local function CreateEntryButton(entry, text)
   return button
 end
 
--- Holds every entry of Blizzard's addon compartment in the drawer (but those it holds a minimap
--- button for, and those the player keeps out), and lays the drawer out again.
+-- Holds every entry of Blizzard's addon compartment in the drawer, but those it holds another
+-- addon's minimap button for (hidden as that button turns up) and those the player keeps out.
 local function TakeCompartmentEntries()
   local entries = AddonCompartmentFrame and AddonCompartmentFrame.registeredAddons
   if not entries then
@@ -458,9 +538,14 @@ local function TakeCompartmentEntries()
   for _, entry in ipairs(entries) do
     local text = GetEntryText(entry)
     local button = entryButtons[entry]
-    if text ~= "" and (button or not HasMinimapButtonFor(text)) then
+    -- Asked every scan: an addon's minimap button may come after its compartment entry.
+    local isDuplicate = text == "" or HasMinimapButtonFor(entry, text)
+    if not isDuplicate then
       button = button or CreateEntryButton(entry, text)
-      button:SetShown(not excluded[button:GetName()])
+    end
+    if button then
+      duplicates[button] = isDuplicate or nil
+      button:SetShown(not isDuplicate and not excluded[button:GetName()])
     end
   end
 end
@@ -584,7 +669,17 @@ function AddonDrawer:Enable()
   -- Left open with the pointer away, it closes by itself.
   Style:AutoClose(panel, launcher)
   -- Closed during a drag: the button stops following the cursor and goes back to its cell.
+  -- Above the buttons, so it shows in the narrow gaps between their rings.
+  local metrics = Style.Minimap
+  local lineHolder = CreateFrame("Frame", nil, panel)
+  lineHolder:SetAllPoints()
+  lineHolder:SetFrameLevel(metrics.FRAME_LEVEL + metrics.DRAWER_DROP_LINE_LEVEL)
+  dropLine = lineHolder:CreateTexture(nil, "OVERLAY")
+  dropLine:SetColorTexture(unpack(metrics.DRAWER_DROP_LINE_COLOR))
+  dropLine:SetSize(metrics.DRAWER_DROP_LINE_WIDTH, metrics.DRAWER_CELL_SIZE)
+  dropLine:Hide()
   panel:HookScript("OnHide", function()
+    dropLine:Hide()
     if draggedButton then
       draggedButton:SetScript("OnUpdate", nil)
       draggedButton = nil
@@ -637,7 +732,9 @@ end
 function AddonDrawer:GetButtonNames()
   local names = {}
   for _, button in ipairs(takenButtons) do
-    names[#names + 1] = button:GetName()
+    if not duplicates[button] then
+      names[#names + 1] = button:GetName()
+    end
   end
   for _, frame in ipairs({ Minimap:GetChildren() }) do
     if not taken[frame] and IsCandidate(frame) then
