@@ -7,10 +7,19 @@ local L = Jukahama.L
 -- button, taken off the rim. A button is taken when it is a named Button on the minimap whose
 -- name starts "LibDBIcon10_" (the shared minimap button library, and addons copying its names)
 -- or contains "minimap", and whose global was set by an addon, not by Blizzard's secure code.
--- Only the bag button (and the drawer's own) stays on the rim. Taken buttons are re-parented to
--- the drawer, put back in their cell whenever their addon anchors them to the minimap again, and
--- cannot be dragged there: dragged in the open drawer, a button follows the cursor and is dropped
--- into another cell, which reorders the drawer (the order is kept in the profile, by button name).
+-- Only the bag, menu, calendar and markers filter buttons (and the drawer's own) stay on the rim,
+-- with any button the player keeps out (the options page's list): a button kept out after it was
+-- taken is given back its parent, frame level and anchors as they were. Taken buttons are
+-- re-parented to the drawer, put back in their cell whenever their addon anchors them to the
+-- minimap again, and cannot be dragged there: dragged in the open drawer, a button follows the
+-- cursor and is dropped into another cell, which reorders the drawer (the order is kept in the
+-- profile, by button name). In the drawer every button has one look: the size of the suite's
+-- round buttons, and the suite's gold ring in place of its own minimap border (given back with
+-- the button).
+-- The drawer also holds the entries of Blizzard's addon compartment by the minimap
+-- (AddonCompartmentFrame.registeredAddons), each as a round button of its own that runs the
+-- entry's click and hover handlers, except an entry whose addon's minimap button the drawer
+-- already holds; and it can hide Blizzard's compartment, keeping it hidden as Blizzard shows it.
 local AddonDrawer = {}
 ns.AddonDrawer = AddonDrawer
 
@@ -22,8 +31,10 @@ local LAUNCHER_NAME = "Jukahama_AddonDrawerButton"
 local NAME_PART = "minimap"
 
 local launcher, panel
--- The taken buttons, in the order they were taken; taken[button] is true for each.
+-- The taken buttons, in the order they were taken; taken[button] is true for each, and each
+-- one's parent, frame level and anchors before, to give back if it is kept out later.
 local takenButtons, taken = {}, {}
+local before = {}
 -- Each shown taken button's cell middle (offsets from the drawer's top left).
 local cellX, cellY = {}, {}
 -- True while this file anchors a taken button, so its SetPoint hook leaves that alone.
@@ -32,19 +43,27 @@ local isPlacing = false
 local draggedButton
 local shownButtons = {}
 local isLayoutQueued, isScanQueued = false, false
+-- The drawer's buttons for Blizzard's addon compartment entries: by entry, and each one's name
+-- (the drawer's order and Keep out list use it) -> the entry's text; and the name prefix.
+local entryButtons, entryTexts = {}, {}
+local ENTRY_PREFIX = "Jukahama_DrawerEntry_"
+-- True while this drawer has Blizzard's compartment hidden.
+local isCompartmentHidden = false
 
 -- The drawer's settings.
 local function GetSettings()
   return ns.module.db.addonDrawer
 end
 
--- True for another addon's minimap button that the drawer should hold.
-local function IsAddonButton(frame)
-  if taken[frame] or frame:GetObjectType() ~= "Button" or frame:IsProtected() then
+-- True for another addon's minimap button, one the drawer can hold (kept out or not).
+local function IsCandidate(frame)
+  if frame:GetObjectType() ~= "Button" or frame:IsProtected() then
     return false
   end
   local name = frame:GetName()
-  if not name or name == LAUNCHER_NAME or name == ns.BagButton.NAME then
+  if not name or name == LAUNCHER_NAME or name == ns.BagButton.NAME
+      or name == ns.MenuButton.NAME or name == ns.CalendarButton.NAME
+      or name == ns.TrackingButton.NAME then
     return false
   end
   if not name:find(LIBRARY_PREFIX) and not name:lower():find(NAME_PART, 1, true) then
@@ -54,12 +73,20 @@ local function IsAddonButton(frame)
   return not issecurevariable(name)
 end
 
+-- True for a minimap button the drawer should take now: not taken yet, nor kept out.
+local function IsAddonButton(frame)
+  return not taken[frame] and IsCandidate(frame)
+    and not GetSettings().excluded[frame:GetName()]
+end
+
 -- Anchors a taken button in its cell, or in the drawer's middle while it has none (hidden).
 local function Place(button)
   isPlacing = true
   button:ClearAllPoints()
   if cellX[button] then
-    button:SetPoint("CENTER", panel, "TOPLEFT", cellX[button], cellY[button])
+    -- Offsets are in the button's own units, which its drawer scale enlarges or shrinks.
+    local scale = button:GetScale()
+    button:SetPoint("CENTER", panel, "TOPLEFT", cellX[button] / scale, cellY[button] / scale)
   else
     button:SetPoint("CENTER", panel, "CENTER")
   end
@@ -68,7 +95,7 @@ end
 
 -- Its addon anchored a taken button again (to the minimap, mostly): put it back in its cell.
 local function OnTakenSetPoint(button)
-  if not isPlacing then
+  if taken[button] and not isPlacing then
     Place(button)
   end
 end
@@ -97,6 +124,10 @@ end
 -- this hook, so a drag still saves its new rim spot (the SetPoint hook keeps the button in
 -- place); hook those library calls if it matters.
 local function OnTakenDragStart(button)
+  -- A button given back drags round the minimap as its addon makes it.
+  if not taken[button] then
+    return
+  end
   button:SetScript("OnUpdate", nil)
   if panel:IsShown() and cellX[button] then
     draggedButton = button
@@ -210,25 +241,231 @@ local function QueueLayout()
   end
 end
 
--- Moves another addon's minimap button into the drawer.
+-- Each taken button from another addon -> the suite's ring drawn over it in the drawer.
+local rings = {}
+
+-- True for the suite's own ring buttons (Style:CreateMinimapRingButton), which have the ring
+-- already: the core's options button, the drawer's compartment entries.
+local function IsSuiteRingButton(button)
+  return button.art ~= nil and button.glow ~= nil and button.icon ~= nil
+end
+
+-- Gives a taken button the drawer's one look, noting what it changes to give it back: the
+-- suite's ring buttons their own size; another addon's its body at that size (scaled), its
+-- minimap border hidden (Blizzard's tracking border, which the shared library and most addons
+-- use) and the suite's gold ring drawn over it instead.
+local function UnifyLook(button)
+  local Style = Jukahama.Style
+  local saved = before[button]
+  saved.scale = button:GetScale()
+  if IsSuiteRingButton(button) then
+    button:SetScale(1)
+    return
+  end
+  local width = button:GetWidth()
+  if width and width > 0 then
+    button:SetScale(Style.RingButton.SIZE / width)
+  end
+  saved.hidden = saved.hidden or {}
+  for _, region in ipairs({ button:GetRegions() }) do
+    if region:IsObjectType("Texture") and region:GetTextureFileID() == Style.Textures.MINIMAP_BORDER
+        and region:IsShown() then
+      region:Hide()
+      saved.hidden[#saved.hidden + 1] = region
+    end
+  end
+  local ring = rings[button]
+  if not ring then
+    ring = button:CreateTexture(nil, "OVERLAY")
+    ring:SetTexture(Style.RingButton.RING_FILE)
+    ring:SetTexCoord(unpack(Style.RingButton.RING_TEXCOORD))
+    ring:SetPoint("CENTER")
+    rings[button] = ring
+  end
+  -- In the button's own units: drawn at the ring's size once the button is scaled.
+  local ringSize = (width and width > 0 and width or Style.RingButton.SIZE)
+    * Style.RingButton.RING_SIZE / Style.RingButton.SIZE
+  ring:SetSize(ringSize, ringSize)
+  ring:Show()
+end
+
+-- Gives a button back its own look: its scale, its border, and no ring of the suite's.
+local function RestoreLook(button)
+  local saved = before[button]
+  if saved.scale then
+    button:SetScale(saved.scale)
+  end
+  for _, region in ipairs(saved.hidden or {}) do
+    region:Show()
+  end
+  saved.hidden = nil
+  if rings[button] then
+    rings[button]:Hide()
+  end
+end
+
+-- Moves another addon's minimap button into the drawer, noting where it was. Its hooks are set
+-- once: a button given back and taken again keeps them.
 local function Take(button)
+  local points = {}
+  for index = 1, button:GetNumPoints() do
+    points[index] = { button:GetPoint(index) }
+  end
+  before[button] = { parent = button:GetParent(), level = button:GetFrameLevel(),
+    points = points, isHooked = before[button] and before[button].isHooked }
   taken[button] = true
   takenButtons[#takenButtons + 1] = button
   button:SetParent(panel)
   -- Above the drawer's backdrop, as the library's buttons (fixed at this level) already are.
   button:SetFrameLevel(Jukahama.Style.Minimap.FRAME_LEVEL)
-  hooksecurefunc(button, "SetPoint", OnTakenSetPoint)
-  button:HookScript("OnDragStart", OnTakenDragStart)
-  button:HookScript("OnDragStop", OnTakenDragStop)
-  -- Its addon showing or hiding it, even while the drawer is closed (when OnShow and OnHide do
-  -- not fire), changes the drawer's cells and count.
-  hooksecurefunc(button, "Show", QueueLayout)
-  hooksecurefunc(button, "Hide", QueueLayout)
-  hooksecurefunc(button, "SetShown", QueueLayout)
+  UnifyLook(button)
+  if not before[button].isHooked then
+    before[button].isHooked = true
+    hooksecurefunc(button, "SetPoint", OnTakenSetPoint)
+    button:HookScript("OnDragStart", OnTakenDragStart)
+    button:HookScript("OnDragStop", OnTakenDragStop)
+    -- Its addon showing or hiding it, even while the drawer is closed (when OnShow and OnHide do
+    -- not fire), changes the drawer's cells and count.
+    hooksecurefunc(button, "Show", QueueLayout)
+    hooksecurefunc(button, "Hide", QueueLayout)
+    hooksecurefunc(button, "SetShown", QueueLayout)
+  end
   Jukahama:Debug(("Misc: the addon drawer took %s"):format(button:GetName()))
 end
 
--- Takes every addon minimap button on the minimap not taken yet.
+-- Gives a taken button back to the minimap: its parent, frame level and anchors as they were.
+local function GiveBack(button)
+  taken[button] = nil
+  cellX[button], cellY[button] = nil, nil
+  for index, other in ipairs(takenButtons) do
+    if other == button then
+      table.remove(takenButtons, index)
+      break
+    end
+  end
+  local saved = before[button]
+  RestoreLook(button)
+  button:SetParent(saved.parent)
+  button:SetFrameLevel(saved.level)
+  button:ClearAllPoints()
+  for _, point in ipairs(saved.points) do
+    button:SetPoint(unpack(point))
+  end
+  Jukahama:Debug(("Misc: the addon drawer gave back %s"):format(button:GetName()))
+end
+
+-- Returns a compartment entry's text without its colour and link codes, for names and matching.
+local function GetEntryText(entry)
+  return C_StringUtil.StripHyperlinks(tostring(entry.text or "")):gsub("|c%x%x%x%x%x%x%x%x", "")
+    :gsub("|r", "")
+end
+
+-- True when the drawer already holds a minimap button for the same addon as a compartment entry
+-- (the shared library adds its buttons to the compartment under the same name).
+local function HasMinimapButtonFor(text)
+  local lowered = text:lower()
+  for _, button in ipairs(takenButtons) do
+    if not entryTexts[button:GetName()] then
+      local name = button:GetName():gsub(LIBRARY_PREFIX, "")
+      if name:lower() == lowered then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- Runs a compartment entry's click, as Blizzard's compartment menu does (its button's name as
+-- the menu's input).
+local function OnEntryClick(button, mouseButton)
+  local entry = button.entry
+  if entry.func then
+    entry.func(entry, { buttonName = mouseButton }, button)
+  end
+end
+
+-- Runs a compartment entry's hover handler, or names it in a tooltip when it has none.
+local function OnEntryEnter(button)
+  if button.entry.funcOnEnter then
+    button.entry.funcOnEnter(button)
+    return
+  end
+  GameTooltip:SetOwner(button, "ANCHOR_LEFT")
+  GameTooltip:SetText(button.entry.text)
+  GameTooltip:Show()
+end
+
+-- Runs a compartment entry's leave handler, or hides its tooltip.
+local function OnEntryLeave(button)
+  if button.entry.funcOnLeave then
+    button.entry.funcOnLeave(button)
+  elseif GameTooltip:IsOwned(button) then
+    GameTooltip:Hide()
+  end
+end
+
+-- Returns a name for a compartment entry's button, from its text, unique among the frames.
+local function MakeEntryName(text)
+  local base = ENTRY_PREFIX .. text:gsub("[^%w]", "")
+  local name, index = base, 1
+  while _G[name] do
+    index = index + 1
+    name = base .. index
+  end
+  return name
+end
+
+-- Makes the drawer's button for a compartment entry: a round minimap button with the entry's
+-- icon (an atlas or a file, as the compartment takes either), in the drawer, dragged in it as
+-- the other buttons are.
+local function CreateEntryButton(entry, text)
+  local Style = Jukahama.Style
+  local name = MakeEntryName(text)
+  local button = Style:CreateMinimapButton(name, nil)
+  local icon = entry.icon
+  if icon and C_Texture.GetAtlasInfo(icon) then
+    button.icon:SetAtlas(icon)
+  else
+    button.icon:SetTexture(icon or Style.Textures.SUITE_ICON)
+    button.icon:SetTexCoord(unpack(Style.Minimap.ICON_TEXCOORD))
+  end
+  button.entry = entry
+  button:SetParent(panel)
+  button:SetFrameLevel(Style.Minimap.FRAME_LEVEL)
+  button:RegisterForClicks("AnyUp")
+  button:RegisterForDrag("LeftButton")
+  button:SetScript("OnClick", OnEntryClick)
+  -- Hooked: the round button shows its hover glow from these scripts too.
+  button:HookScript("OnEnter", OnEntryEnter)
+  button:HookScript("OnLeave", OnEntryLeave)
+  button:SetScript("OnDragStart", OnTakenDragStart)
+  button:SetScript("OnDragStop", OnTakenDragStop)
+  entryTexts[name] = text
+  taken[button] = true
+  takenButtons[#takenButtons + 1] = button
+  entryButtons[entry] = button
+  return button
+end
+
+-- Holds every entry of Blizzard's addon compartment in the drawer (but those it holds a minimap
+-- button for, and those the player keeps out), and lays the drawer out again.
+local function TakeCompartmentEntries()
+  local entries = AddonCompartmentFrame and AddonCompartmentFrame.registeredAddons
+  if not entries then
+    return
+  end
+  local excluded = GetSettings().excluded
+  for _, entry in ipairs(entries) do
+    local text = GetEntryText(entry)
+    local button = entryButtons[entry]
+    if text ~= "" and (button or not HasMinimapButtonFor(text)) then
+      button = button or CreateEntryButton(entry, text)
+      button:SetShown(not excluded[button:GetName()])
+    end
+  end
+end
+
+-- Takes every addon minimap button on the minimap not taken yet, and the compartment's entries.
 local function Scan()
   isScanQueued = false
   local found = false
@@ -238,9 +475,8 @@ local function Scan()
       found = true
     end
   end
-  if found then
-    Layout()
-  end
+  TakeCompartmentEntries()
+  Layout()
 end
 
 -- Scans on the next frame: a library button is announced before its addon has finished it.
@@ -305,6 +541,28 @@ local function ApplyCountShown()
   launcher.countText:SetShown(GetSettings().showCount)
 end
 
+-- Hides Blizzard's addon compartment while the setting asks for it, or lets Blizzard show it
+-- again (it shows itself while any addon is in it).
+local function ApplyCompartmentShown()
+  if not AddonCompartmentFrame then
+    return
+  end
+  isCompartmentHidden = GetSettings().hideBlizzardButton
+  if isCompartmentHidden then
+    AddonCompartmentFrame:Hide()
+  else
+    AddonCompartmentFrame:UpdateDisplay()
+  end
+end
+
+-- Blizzard showed or updated its compartment: hide it again, and hold any new entries.
+local function OnCompartmentUpdated()
+  if GetSettings().hideBlizzardButton then
+    AddonCompartmentFrame:Hide()
+  end
+  QueueScan()
+end
+
 -- Builds the launcher and the drawer, takes the buttons already on the minimap, and watches
 -- for more.
 function AddonDrawer:Enable()
@@ -341,14 +599,65 @@ function AddonDrawer:Enable()
   if library then
     library.RegisterCallback(AddonDrawer, ICON_CREATED, QueueScan)
   end
+  if AddonCompartmentFrame then
+    hooksecurefunc(AddonCompartmentFrame, "UpdateDisplay", OnCompartmentUpdated)
+    AddonCompartmentFrame:HookScript("OnShow", OnCompartmentUpdated)
+    if GetSettings().hideBlizzardButton then
+      ApplyCompartmentShown()
+    end
+  end
+end
+
+-- Gives back the taken buttons now kept out, and takes those no longer kept out.
+local function ApplyExcluded()
+  local excluded = GetSettings().excluded
+  for index = #takenButtons, 1, -1 do
+    local button = takenButtons[index]
+    if excluded[button:GetName()] and not entryTexts[button:GetName()] then
+      GiveBack(button)
+    end
+  end
+  Scan()
+  Layout()
 end
 
 -- Applies every setting of the drawer again (after a profile change): its button's place and
--- size on the rim, its count, and the order of the buttons in it.
+-- size on the rim, its count, the buttons kept out and the order of the others.
 function AddonDrawer:ApplySettings()
   ns.RimButton:ApplyScale(launcher)
   ApplyCountShown()
-  Layout()
+  ApplyExcluded()
+  if GetSettings().hideBlizzardButton or isCompartmentHidden then
+    ApplyCompartmentShown()
+  end
+end
+
+-- Returns the names of every addon minimap button the drawer can hold (taken or kept out),
+-- sorted, for the options page's list.
+function AddonDrawer:GetButtonNames()
+  local names = {}
+  for _, button in ipairs(takenButtons) do
+    names[#names + 1] = button:GetName()
+  end
+  for _, frame in ipairs({ Minimap:GetChildren() }) do
+    if not taken[frame] and IsCandidate(frame) then
+      names[#names + 1] = frame:GetName()
+    end
+  end
+  table.sort(names)
+  return names
+end
+
+-- Returns a button's name as the options page lists it: without the shared library's prefix,
+-- and a compartment entry's as its own text.
+function AddonDrawer:GetDisplayName(name)
+  return entryTexts[name] or (name:gsub(LIBRARY_PREFIX, ""))
+end
+
+-- Keeps a button (by name) out of the drawer, on the minimap, or lets the drawer take it again.
+function AddonDrawer:SetExcluded(name, isExcluded)
+  GetSettings().excluded[name] = isExcluded or nil
+  ApplyExcluded()
 end
 
 -- Puts the drawer back in the order its buttons were taken.
@@ -364,5 +673,7 @@ function AddonDrawer:SetSetting(key, value)
     ApplyCountShown()
   elseif key == "scale" then
     ns.RimButton:ApplyScale(launcher)
+  elseif key == "hideBlizzardButton" then
+    ApplyCompartmentShown()
   end
 end

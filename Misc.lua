@@ -20,15 +20,57 @@ local Module = Jukahama:RegisterModule("Misc", {
       hideBlizzardBar = true,
       isLocked = false,
     },
+    -- The round button on the minimap's rim opening a menu of Blizzard's micro buttons,
+    -- standing in for Blizzard's menu bar.
+    menuButton = {
+      angle = Style.Minimap.MENU_DEFAULT_ANGLE,
+      scale = Style.Minimap.MISC_BUTTON_SCALE,
+      hideBlizzardBar = true,
+      isLocked = false,
+    },
+    -- The round button on the minimap's rim opening the calendar.
+    calendarButton = {
+      angle = Style.Minimap.CALENDAR_DEFAULT_ANGLE,
+      scale = Style.Minimap.MISC_BUTTON_SCALE,
+      hideBlizzardButton = true,
+      -- Shows how many calendar invites wait for an answer.
+      showCount = true,
+      isLocked = false,
+    },
+    -- The round button on the minimap's rim opening the minimap markers filter.
+    trackingButton = {
+      angle = Style.Minimap.TRACKING_DEFAULT_ANGLE,
+      scale = Style.Minimap.MISC_BUTTON_SCALE,
+      hideBlizzardButton = true,
+      isLocked = false,
+    },
+    -- Parts of Blizzard's minimap the player can hide: the coordinates under it, and the zone
+    -- name and clock above it.
+    minimapParts = {
+      hideCoordinates = false,
+      hideZone = false,
+    },
+    -- Blizzard's day/night indicator (the sun or moon on the minimap's rim), dragged round the
+    -- rim: its angle, whether the player has placed it yet (until then it keeps Blizzard's spot),
+    -- and whether it is locked.
+    dayNightIndicator = {
+      angle = Style.Minimap.DAY_NIGHT_DEFAULT_ANGLE,
+      isPlaced = false,
+      isLocked = false,
+    },
     -- The round button on the minimap's rim opening a drawer of other addons' minimap buttons.
     addonDrawer = {
       angle = Style.Minimap.DRAWER_DEFAULT_ANGLE,
       scale = Style.Minimap.MISC_BUTTON_SCALE,
       -- Shows how many buttons the drawer holds.
       showCount = true,
+      -- Hides Blizzard's addon compartment by the minimap, whose entries the drawer holds too.
+      hideBlizzardButton = true,
       isLocked = false,
       -- The buttons' order in the drawer, by name, set by dragging them there; others follow.
       order = {},
+      -- Buttons kept out of the drawer, on the minimap as their addon placed them: name -> true.
+      excluded = {},
     },
   },
 })
@@ -44,6 +86,11 @@ end
 -- Builds each feature.
 function Module:OnEnable()
   ns.BagButton:Enable()
+  ns.MenuButton:Enable()
+  ns.CalendarButton:Enable()
+  ns.TrackingButton:Enable()
+  ns.DayNightButton:Enable()
+  ns.MinimapParts:Enable()
   ns.AddonDrawer:Enable()
 end
 
@@ -52,6 +99,11 @@ function Module:OnProfileChanged()
   self.db.enabled = true
   if self.isEnabled then
     ns.BagButton:ApplySettings()
+    ns.MenuButton:ApplySettings()
+    ns.CalendarButton:ApplySettings()
+    ns.TrackingButton:ApplySettings()
+    ns.DayNightButton:ApplySettings()
+    ns.MinimapParts:ApplySettings()
     ns.AddonDrawer:ApplySettings()
   end
 end

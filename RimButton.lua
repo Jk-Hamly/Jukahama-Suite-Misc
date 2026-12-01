@@ -39,6 +39,6 @@ end
 -- Adds the tooltip's last line: how to move the button, unless it is locked.
 function RimButton:AddMoveLine(button)
   if not settingsByButton[button].isLocked then
-    GameTooltip_AddInstructionLine(GameTooltip, L["Drag to move this button."])
+    GameTooltip_AddInstructionLine(GameTooltip, L["Drag to move this button (Ctrl snaps it)."])
   end
 end

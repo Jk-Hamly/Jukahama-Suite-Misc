@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Jukahama Suite - Misc
 ## IconTexture: Interface\Icons\INV_Misc_Gear_01
-## Notes: Minimap extras: a bag button that opens every bag, and a drawer for addon minimap buttons.
+## Notes: Minimap extras: a bag button that opens every bag, a menu button for Blizzard's menu bar, a calendar button, a minimap markers filter button, and a drawer for addon minimap buttons.
 ## Version: 0.1.0
 ## Dependencies: Jukahama_Suite_Core
 ## Group: Jukahama_Suite_Core
@@ -9,5 +9,10 @@
 Misc.lua
 RimButton.lua
 BagButton.lua
+MenuButton.lua
+CalendarButton.lua
+TrackingButton.lua
+DayNightButton.lua
+MinimapParts.lua
 AddonDrawer.lua
 Options.lua
