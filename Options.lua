@@ -197,6 +197,15 @@ function Module:RegisterOptionsPage()
       Get("addonDrawer", "showCount"), function(checkbox)
         ns.AddonDrawer:SetSetting("showCount", checkbox:GetChecked())
       end, L["How many buttons the drawer holds, over its button's icon."])
+    Options:AddCheckbox(layout, L["Zoom the minimap back out"],
+      Get("minimapZoom", "autoReset"), function(checkbox)
+        ns.MinimapZoom:SetSetting("autoReset", checkbox:GetChecked())
+      end, L["After you zoom the minimap in, it zooms back out all the way once the time "
+        .. "below has passed."])
+    Options:AddSlider(layout, L["Seconds before zooming out"], Get("minimapZoom", "resetSeconds"),
+      ns.MinimapZoom.MIN_SECONDS, ns.MinimapZoom.MAX_SECONDS, function(value)
+        ns.MinimapZoom:SetSetting("resetSeconds", value)
+      end, L["How long the minimap stays zoomed in, counted from your last zoom."])
     local excludeDropdown = Options:AddDropdown(layout, L["Keep out of the drawer"],
       function(_, root)
         local drawer = ns.AddonDrawer

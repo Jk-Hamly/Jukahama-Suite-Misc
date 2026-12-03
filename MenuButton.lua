@@ -14,8 +14,11 @@ local L = Jukahama.L
 -- anchored to it). A whole ring inside the button shows the player's latency by its colour
 -- (Style.Minimap.MENU_PING_COLORS), as Blizzard's game menu button does; as it turns red, the
 -- button pulses red for a while (Style.Minimap.MENU_PING_ALERT_SECONDS); /juka pingtest shows
--- it. The addon drawer leaves
--- this button on the rim.
+-- it. While the bar is hidden, Blizzard's help tips pointing at a micro button ("You have unspent
+-- talent points", new collections...) point at this button instead (CLAUDE.md section 3 exception):
+-- a hooksecurefunc on HelpTip's Show and on each such tip's AnchorAndRotate anchors it here,
+-- through the tip's own methods; nothing else on it changes. The addon drawer leaves this button
+-- on the rim.
 local MenuButton = {}
 ns.MenuButton = MenuButton
 MenuButton.NAME = "Jukahama_MenuButton"
@@ -47,6 +50,11 @@ local isTesting = false
 local UpdatePing
 -- True while this button has Blizzard's bar hidden.
 local isBarHidden = false
+-- Blizzard's micro buttons (frame -> true), the help tips hooked already (pooled, so each is
+-- hooked once), and whether a tip is being anchored here (its own hook then leaves it).
+local microButtons = {}
+local hookedTips = {}
+local isAnchoringTip = false
 
 -- The button's settings.
 local function GetSettings()
@@ -242,6 +250,43 @@ local function OpenMenu()
   panel:Show()
 end
 
+-- Points a help tip aimed at a hidden micro button at this button instead: its arrow on the
+-- button's side facing the middle of the screen, as the menu opens. Runs after each of the tip's
+-- own anchorings (Blizzard's re-anchors it every frame while it shows).
+local function AnchorTip(tip)
+  if isAnchoringTip or not isBarHidden or not microButtons[tip.relativeRegion] then
+    return
+  end
+  isAnchoringTip = true
+  local x, y = launcher:GetCenter()
+  local scale = launcher:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  local screenX, screenY = UIParent:GetCenter()
+  -- Below the button in the screen's top half, above it in the bottom half; reaching left from
+  -- it on the right of the screen, right from it on the left.
+  local point = y * scale > screenY and HelpTip.Point.BottomEdgeCenter
+    or HelpTip.Point.TopEdgeCenter
+  local alignment = x * scale > screenX and HelpTip.Alignment.Right or HelpTip.Alignment.Left
+  tip:AnchorAndRotate(point, alignment)
+  -- The tip anchors to its target; keep its point and offsets, on this button.
+  local anchor, _, relativePoint, offsetX, offsetY = tip:GetPoint(1)
+  tip:ClearAllPoints()
+  tip:SetPoint(anchor, launcher, relativePoint, offsetX, offsetY)
+  isAnchoringTip = false
+end
+
+-- A help tip showed: one aimed at a micro button is hooked (once) and pointed here.
+local function OnHelpTipShown(_, _, info)
+  for tip in HelpTip.framePool:EnumerateActive() do
+    if tip.info == info and microButtons[tip.relativeRegion] then
+      if not hookedTips[tip] then
+        hookedTips[tip] = true
+        hooksecurefunc(tip, "AnchorAndRotate", AnchorTip)
+      end
+      AnchorTip(tip)
+    end
+  end
+end
+
 -- Opens or closes the menu; in combat it stays as it is (its rows are secure).
 local function OnClick()
   local Style = Jukahama.Style
@@ -345,6 +390,12 @@ function MenuButton:Enable()
   end
 
   MicroMenu:HookScript("OnShow", OnBarShow)
+  for _, name in ipairs(MICRO_BUTTONS) do
+    if _G[name] then
+      microButtons[_G[name]] = true
+    end
+  end
+  hooksecurefunc(HelpTip, "Show", OnHelpTipShown)
   -- Left alone unless asked to hide: Blizzard decides when it shows.
   if GetSettings().hideBlizzardBar then
     ApplyBarShown()

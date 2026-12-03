@@ -50,6 +50,11 @@ local Module = Jukahama:RegisterModule("Misc", {
       hideCoordinates = false,
       hideZone = false,
     },
+    -- Zooms the minimap back out all the way this many seconds after it was zoomed in.
+    minimapZoom = {
+      autoReset = false,
+      resetSeconds = 15,
+    },
     -- Blizzard's day/night indicator (the sun or moon on the minimap's rim), dragged round the
     -- rim: its angle, whether the player has placed it yet (until then it keeps Blizzard's spot),
     -- and whether it is locked.
@@ -91,6 +96,7 @@ function Module:OnEnable()
   ns.TrackingButton:Enable()
   ns.DayNightButton:Enable()
   ns.MinimapParts:Enable()
+  ns.MinimapZoom:Enable()
   ns.AddonDrawer:Enable()
 end
 
@@ -104,6 +110,7 @@ function Module:OnProfileChanged()
     ns.TrackingButton:ApplySettings()
     ns.DayNightButton:ApplySettings()
     ns.MinimapParts:ApplySettings()
+    ns.MinimapZoom:ApplySettings()
     ns.AddonDrawer:ApplySettings()
   end
 end
